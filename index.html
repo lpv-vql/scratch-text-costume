@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scratch テキストコスチューム自動生成ツール</title>
+<style>
+body { font-family: sans-serif; margin: 40px; }
+input, textarea, button { margin: 8px 0; width: 100%; padding: 6px; }
+textarea { height: 80px; }
+</style>
+</head>
+<body>
+
+<h2>Scratch テキストコスチューム自動生成ツール</h2>
+
+<label>① テンプレート付きの sb3 ファイルを選択</label>
+<p>テンプレートとは、テキストボックスが入っているコスチューム(ベクター)が含まれたスプライトのことです。テキストボックスで色やサイズ、フォントを設定すると、その中の文字を置き換える感じで新しいコスチュームが生成されます。</p>
+<input type="file" id="sb3Input" accept=".sb3" />
+
+<label>② コスチュームを追加したい文字一覧（例：1234567890）</label>
+<textarea id="chars"></textarea>
+
+<label>③ 対象スプライト名（テンプレートを含むスプライト名）</label>
+<input id="spriteName" value="スプライト1" />
+
+<label>④ コスチューム名の最初につく文字</label>
+<input id="costumeName" value="_" />
+
+<button id="generate">生成してダウンロード</button>
+
+<script type="module">
+import JSZip from "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
+
+const btn = document.getElementById("generate");
+
+btn.onclick = async () => {
+  const fileInput = document.getElementById("sb3Input");
+  const chars = document.getElementById("chars").value.trim();
+  const spriteName = document.getElementById("spriteName").value.trim();
+  const costumeName = document.getElementById("costumeName").value.trim();
+
+  if (!fileInput.files.length || !chars || !spriteName) {
+    alert("すべての項目を入力してください。");
+    return;
+  }
+
+  const file = fileInput.files[0];
+  const zip = await JSZip.loadAsync(file);
+  const projectJson = JSON.parse(await zip.file("project.json").async("string"));
+
+  // 対象スプライトを取得
+  const targetSprite = projectJson.targets.find(t => t.name === spriteName);
+  if (!targetSprite) {
+    alert("指定されたスプライトが見つかりません。");
+    return;
+  }
+
+  // テンプレートSVGを取得（最初のSVGコスチュームを使う）
+  const template = targetSprite.costumes.find(c => c.dataFormat === "svg");
+  if (!template) {
+    alert("対象スプライトにSVGコスチュームが見つかりません。");
+    return;
+  }
+
+  const templateSvg = await zip.file(template.md5ext).async("string");
+
+  // <tspan> の中身だけ置換
+  const makeSvg = ch =>
+    templateSvg.replace(/<tspan[^>]*>.*?<\/tspan>/, `<tspan x="0" dy="0">${ch}</tspan>`);
+
+  const newCostumes = [];
+
+  // 各文字ごとに新コスチュームを作成
+  for (const ch of chars) {
+    const name = `${costumeName + ch}`;
+    const svgData = makeSvg(ch);
+    // SHA-1で一意のIDを作る（ScratchのMD5代用）
+    const hashBuffer = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(svgData));
+    const md5 = Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, 32);
+    const filename = `${md5}.svg`;
+
+    zip.file(filename, svgData);
+    newCostumes.push({
+      assetId: md5,
+      name,
+      bitmapResolution: 1,
+      md5ext: `${md5}.svg`,
+      dataFormat: "svg",
+      rotationCenterX: template.rotationCenterX,
+      rotationCenterY: template.rotationCenterY
+    });
+  }
+
+  //  対象スプライトのコスチュームを完全に置き換える
+  targetSprite.costumes = newCostumes;
+
+  // 変更を反映
+  zip.file("project.json", JSON.stringify(projectJson));
+
+  // 新しいsb3を生成してダウンロード
+  const blob = await zip.generateAsync({ type: "blob" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "generated.sb3";
+  a.click();
+};
+</script>
+
+</body>
+</html>
